@@ -45,6 +45,14 @@ class IncrementalDetokenizer:
     def get_next_output_text(self, finished: bool, delta: bool) -> str:
         return ""
 
+    def free_resources(self) -> None:
+        """Release accumulated token buffers after request completion.
+
+        Called by RequestState._release_memory() to promptly return
+        memory to the OS instead of waiting for GC (vllm-project/vllm#15294).
+        """
+        self.token_ids.clear()
+
     @classmethod
     def from_new_request(
         cls,
@@ -90,6 +98,11 @@ class BaseIncrementalDetokenizer(IncrementalDetokenizer, ABC):
         self._last_output_text_offset: int = 0
 
         # Generation data
+        self.output_text = ""
+
+    def free_resources(self) -> None:
+        """Release accumulated text and token buffers on completion."""
+        super().free_resources()
         self.output_text = ""
 
     def update(self, new_token_ids: list[int], stop_terminated: bool) -> str | None:
@@ -204,6 +217,17 @@ class FastIncrementalDetokenizer(BaseIncrementalDetokenizer):
                 # No added tokens.
                 self.spaces_between_special_tokens = True
 
+    def free_resources(self) -> None:
+        """Release the tokenizers DecodeStream and inherited buffers.
+
+        DecodeStream holds an internal ring-buffer primed with all prompt
+        token ids; freeing it is important for long-context requests.
+        """
+        super().free_resources()
+        # Replace with a minimal stream to release memory held by the
+        # prompt-primed internal state of the tokenizers DecodeStream.
+        self.stream = DecodeStream(skip_special_tokens=self.skip_special_tokens)
+
     def decode_next(self, next_token_id: int) -> str:
         token = self._protected_step(next_token_id)
 
@@ -273,6 +297,15 @@ class SlowIncrementalDetokenizer(BaseIncrementalDetokenizer):
 
         self.skip_special_tokens = params.skip_special_tokens
         self.spaces_between_special_tokens = params.spaces_between_special_tokens
+
+    def free_resources(self) -> None:
+        """Release token string list (prompt + output) and inherited buffers.
+
+        self.tokens holds a Python str for every prompt and output token,
+        which can be very large for long-context requests.
+        """
+        super().free_resources()
+        self.tokens.clear()
 
     @property
     def output_token_ids(self) -> list[int]:

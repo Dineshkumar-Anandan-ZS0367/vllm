@@ -185,6 +185,28 @@ class RequestState:
             deque() if stream_input else None
         )
 
+    def _release_memory(self) -> None:
+        """Explicitly release large memory buffers after request completion.
+
+        This breaks reference cycles and allows Python's GC to promptly
+        reclaim memory held by completed or aborted requests, addressing
+        CPU memory growth under sustained load (vllm-project/vllm#15294).
+        """
+        self.prompt_token_ids = None
+        self.prompt_embeds = None
+        if self.detokenizer is not None:
+            self.detokenizer.free_resources()
+            self.detokenizer = None
+        if self.logprobs_processor is not None:
+            self.logprobs_processor.logprobs = None
+            self.logprobs_processor.prompt_logprobs = None
+            self.logprobs_processor = None
+        # Do not null out self.queue here: the async generator in
+        # AsyncLLM.generate() still holds the queue object directly.
+        # Setting it to None only removes RequestState's extra reference.
+        self.queue = None
+        self.input_chunk_queue = None
+
     def apply_streaming_update(self, update: StreamingUpdate) -> None:
         # Apply the update to the request state.
         self.streaming_input = not update.final
@@ -496,6 +518,8 @@ class OutputProcessor:
                     )
                 ):
                     req_state.queue.put(request_output)
+                # Release large buffers promptly on abort path too.
+                req_state._release_memory()
             elif parent := self.parent_requests.get(request_id):
                 # Abort children prior to removing the parent.
                 if parent.child_requests:
@@ -680,6 +704,11 @@ class OutputProcessor:
                     )
                     if self.tracing_enabled:
                         self.do_tracing(engine_core_output, req_state, iteration_stats)
+
+                    # Release large memory buffers now that stats/tracing are
+                    # done. This allows GC to reclaim token lists, logprobs,
+                    # and prompt data without waiting for the next GC cycle.
+                    req_state._release_memory()
 
         return OutputProcessorOutput(
             request_outputs=request_outputs,

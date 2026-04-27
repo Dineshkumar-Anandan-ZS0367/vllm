@@ -3,3 +3,26 @@ channel = "stable-25_05"
 
 [agent]
 expertMode = true
+
+[workflows]
+runButton = "Project"
+
+[[workflows.workflow]]
+name = "Project"
+mode = "parallel"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "Validate Fixes"
+
+[[workflows.workflow]]
+name = "Validate Fixes"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "nix-shell -p python3 --run 'python3 validate_fixes.py'"
+
+[workflows.workflow.metadata]
+outputType = "console"
